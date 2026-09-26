@@ -42,6 +42,11 @@ fn play_song( s: & String, sink: &Sink)-> Result<(), Box<dyn std::error::Error>>
    sink.append(source);
    Ok(())
 }
+
+fn song_status_changed(previous: &Option<String>, current: &Option<String>) -> bool {
+    previous != current
+}
+
 pub async fn player_thread(mut receiver: Receiver<AudioCommand>, sender: Sender<Option<String>>, _stream_handle: Arc<Mutex<OutputStreamHandle>>, sink: Arc<Mutex<Sink>>, defpath:String){
     fn sendprint(sender: & Sender<Option<String>>, s: String){
         if s.is_empty(){
@@ -53,12 +58,12 @@ pub async fn player_thread(mut receiver: Receiver<AudioCommand>, sender: Sender<
         }
     }
     let mut handler = operations::Handler::new(defpath);
+    let mut last_now_playing: Option<String> = None;
     loop {
         tokio::select! {
             _ = sleep(Duration::from_secs(1)) => {
                 if let Ok(sink) = sink.lock() {
                     if sink.empty(){
-                        sendprint(&sender, String::from("  "));
                         if handler.cur_song.is_some(){
                             handler.stack.push(handler.cur_song.as_ref().unwrap().clone());
                         }
@@ -124,8 +129,12 @@ pub async fn player_thread(mut receiver: Receiver<AudioCommand>, sender: Sender<
                                 }
                             },
                         }
-                        if handler.cur_song.as_ref().is_some(){
-                            sendprint(&sender,format!("Now Playing {}", handler.cur_song.as_ref().unwrap().clone()) );
+                        if song_status_changed(&last_now_playing, &handler.cur_song) {
+                            sendprint(&sender, String::from("  "));
+                            if let Some(song) = &handler.cur_song {
+                                sendprint(&sender, format!("Now Playing {}", song));
+                            }
+                            last_now_playing = handler.cur_song.clone();
                         }
                     }
                 }
@@ -426,6 +435,17 @@ mod tests{
 
         assert_eq!(handler.queue, vec!["song_a".to_string(), "song_b".to_string()]);
         assert!(handler.stack.is_empty());
+    }
+
+    #[test]
+    fn now_playing_status_only_changes_when_song_changes() {
+        let song_a = Some("song_a".to_string());
+        let song_b = Some("song_b".to_string());
+
+        assert!(!song_status_changed(&song_a, &song_a));
+        assert!(song_status_changed(&song_a, &song_b));
+        assert!(song_status_changed(&song_a, &None));
+        assert!(!song_status_changed(&None, &None));
     }
 
 }
