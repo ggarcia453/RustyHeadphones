@@ -7,6 +7,7 @@ use crate::backend::AudioCommand;
 use crate::backend::player_thread;
 use crate::helpers;
 use std::io::{stdout, Write};
+use std::path::PathBuf;
 use crossterm::{
     cursor,
     terminal::{Clear, ClearType},
@@ -14,13 +15,54 @@ use crossterm::{
     ExecutableCommand,
 };
 
-pub async fn terminal_main(default_path:String) -> Result<(), ReadlineError>{
-    let main_path: String;
-    if !default_path.ends_with("\\") {
-        main_path = default_path + "\\";
-    } else {
-        main_path = default_path
+fn parse_command(line: &str) -> Option<AudioCommand> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
     }
+
+    let (name, args) = line
+        .split_once(char::is_whitespace)
+        .map_or((line, ""), |(name, args)| (name, args.trim_start()));
+
+    match name.to_ascii_lowercase().as_str() {
+        "exit" => Some(AudioCommand::Exit),
+        "stop" => Some(AudioCommand::Stop),
+        "pause" => Some(AudioCommand::Pause),
+        "play" => Some(AudioCommand::Play(
+            if args.is_empty() { None } else { Some(args.to_owned()) },
+        )),
+        "shuffle" => Some(AudioCommand::Shuffle),
+        "skip" => Some(AudioCommand::Skip),
+        "queue" => Some(AudioCommand::Queue(args.to_owned())),
+        "volume" => Some(AudioCommand::VolumeChanger(
+            args.split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect(),
+        )),
+        "loop" => Some(AudioCommand::SetLoop(
+            if args.is_empty() {
+                None
+            } else {
+                Some(args.to_ascii_lowercase())
+            },
+        )),
+        "restart" => Some(AudioCommand::Restart),
+        "back" => Some(AudioCommand::Back),
+        "mute" => Some(AudioCommand::Mute),
+        "unmute" => Some(AudioCommand::Unmute),
+        "help" => Some(AudioCommand::Help),
+        "speed" => Some(AudioCommand::SetSpeed(
+            args.split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect(),
+        )),
+        other => Some(AudioCommand::Unrecognized(other.to_owned())),
+    }
+}
+
+pub async fn terminal_main(default_path:String) -> Result<(), ReadlineError>{
+    let main_path = PathBuf::from(default_path).to_string_lossy().into_owned();
     let main_path_clone = main_path.clone();
     let (tx, rx) : (Sender<AudioCommand>, Receiver<AudioCommand>) = mpsc::channel(32);
     let (txx,mut rxx):(Sender<Option<String>>, Receiver<Option<String>>) = mpsc::channel(32);
@@ -68,43 +110,22 @@ pub async fn terminal_main(default_path:String) -> Result<(), ReadlineError>{
     let h = helpers::HeadphoneHelper::new(main_path);
     let mut rl = Editor::with_config(config)?;
     rl.set_helper(Some(h));
-    let _ =  rl.load_history("history.txt");
     loop {
         let p = String::from(">>");
         let readline = rl.readline(&p);
         match readline {
             Ok(line) => {
                 rl.add_history_entry(line.as_str())?;
-                let command = line.trim().to_string().to_lowercase();
-                if command.is_empty() {continue};
-                let tx = tx.clone();
-                let cmd = match command.split_once(' ').unwrap_or((&command, "")) {
-                    ("exit", _) => Some(AudioCommand::Exit),
-                    ("stop", _) => Some(AudioCommand::Stop),
-                    ("pause", _) => Some(AudioCommand::Pause),
-                    ("play", arg) => Some(AudioCommand::Play(if arg.is_empty() { None } else { Some(arg.to_string()) })),
-                    ("shuffle", _) => Some(AudioCommand::Shuffle),
-                    ("skip", _) => Some(AudioCommand::Skip),
-                    ("queue", arg) => Some(AudioCommand::Queue(arg.to_owned())),
-                    ("volume", arg) => Some(AudioCommand::VolumeChanger(arg.split_whitespace().map(|e| e.to_owned()).collect())),
-                    ("loop", arg) => Some(AudioCommand::SetLoop(if arg.is_empty() { None } else { Some(arg.to_string()) })),
-                    ("restart", _) => Some(AudioCommand::Restart),
-                    ("back", _) => Some(AudioCommand::Back),
-                    ("mute", _) => Some(AudioCommand::Mute),
-                    ("unmute", _) => Some(AudioCommand::Unmute),
-                    ("help", _) => Some(AudioCommand::Help),
-                    ("speed", arg) => Some(AudioCommand::SetSpeed(arg.split_whitespace().map(|e| e.to_owned()).collect())),
-                    (other_string, _) => Some(AudioCommand::Unrecognized(other_string.to_owned())),
+                let Some(cmd) = parse_command(&line) else {
+                    continue;
                 };
-                if let Some(cmd) = cmd{
-                    let tx = tx.clone();
-                    let cmd_copy = cmd.clone();
-                    if let Err(e) = tx.try_send(cmd_copy){
-                        println!("Failed to send command: {}", e);
-                    }
-                    if let AudioCommand::Exit = cmd{
-                        break
-                    }
+                let tx = tx.clone();
+                let cmd_copy = cmd.clone();
+                if let Err(e) = tx.try_send(cmd_copy){
+                    println!("Failed to send command: {}", e);
+                }
+                if let AudioCommand::Exit = cmd{
+                    break
                 }
             }
             Err(ReadlineError::Interrupted) => {
@@ -132,5 +153,28 @@ pub async fn terminal_main(default_path:String) -> Result<(), ReadlineError>{
         println!("Printer thread error: {}", e);
     }
     println!("Goodbye! :)");
-    rl.append_history("history.txt")
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_preserves_path_case_and_spaces() {
+        assert!(matches!(
+            parse_command("PLAY C:\\Music\\MiXeD Track.MP3"),
+            Some(AudioCommand::Play(Some(path)))
+                if path == "C:\\Music\\MiXeD Track.MP3"
+        ));
+    }
+
+    #[test]
+    fn command_name_is_case_insensitive() {
+        assert!(matches!(
+            parse_command("VoLuMe SET 50"),
+            Some(AudioCommand::VolumeChanger(options))
+                if options == vec!["set", "50"]
+        ));
+    }
 }
