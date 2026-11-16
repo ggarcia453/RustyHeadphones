@@ -1,11 +1,19 @@
 use rand::seq::SliceRandom;
 use rodio::Sink;
 use rand::thread_rng;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 pub fn is_music_file(x: &str) -> bool{
-    x .contains(".wav") | x.contains(".mp3") | x.contains(".ogg") |x.contains(".flac")
+    Path::new(x)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            ["wav", "mp3", "ogg", "flac"]
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        })
+        .unwrap_or(false)
 }
 
 #[derive(PartialEq, PartialOrd, Debug, Clone)]
@@ -21,9 +29,6 @@ impl std::fmt::Display for Loop{
     }
 }
 
-unsafe impl Send for Loop {
-    
-}
 
 #[derive(Debug)]
 pub struct Handler{
@@ -32,7 +37,7 @@ pub struct Handler{
     pub queue : Vec<String>,
     pub stack : Vec<String>,
     pub volume : Option<f32>,
-    defpath: String
+    defpath: PathBuf
 }
 impl Handler{
     pub fn new(m:String) -> Self{
@@ -42,11 +47,23 @@ impl Handler{
             queue: Vec::new(),
             stack : Vec::new(),
             volume: None,
-            defpath: m
+            defpath: PathBuf::from(m)
+        }
+    }
+    fn resolve_path(&self, path: &str) -> PathBuf {
+        let path = Path::new(path);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.defpath.join(path)
         }
     }
     pub fn queue_handle(& mut self, s : String) -> Result<String, ()>{
-        if s.starts_with("view"){
+        let s = s.trim_start();
+        let (first, rest) = s
+            .split_once(char::is_whitespace)
+            .map_or((s, ""), |(first, rest)| (first, rest.trim_start()));
+        if first.eq_ignore_ascii_case("view") && rest.is_empty(){
             match &self.cur_song.clone() {
                 Some(song) => {
                     let mut return_string :String = "".to_string();
@@ -62,32 +79,25 @@ impl Handler{
                 None => Ok("No song is playing right now".to_string()),
             }
         }
-        else if s.starts_with("shuffle "){
-            let news = s.strip_prefix("shuffle ").unwrap_or("").to_owned();
-            self.queue_folder(news, true)
+        else if first.eq_ignore_ascii_case("shuffle"){
+            self.queue_folder(rest.to_owned(), true)
         }
         else if s.is_empty() {
             Err(())
         }
-        else if is_music_file(&s){
-            self.queue_file(s)
+        else if is_music_file(s.trim_matches('"')){
+            self.queue_file(s.to_owned())
         }
         else {
-            self.queue_folder(s, false)
+            self.queue_folder(s.to_owned(), false)
         }
     
     }
     fn queue_file(& mut self,  s: String)-> Result<String,()>{
         let s = s.replace("\"", "");
-        let p = Path::new(&s);
-        let final_path = if p.is_relative() {
-            self.defpath.clone() + &s
-        } else {
-            s.clone()
-        };
-        let newp = Path::new(&final_path);
-        if newp.exists() {
-            self.queue.push(final_path);
+        let final_path = self.resolve_path(&s);
+        if final_path.exists() {
+            self.queue.push(final_path.to_string_lossy().into_owned());
             Ok(format!("Queued {}", s))
         } else {
             Err(())
@@ -95,25 +105,16 @@ impl Handler{
     }
     fn queue_folder(& mut self,  s:String, shuffle : bool) -> Result<String, ()>{
         let s = s.replace("\"", "");
-        let p = Path::new(&s);
+        let final_path = self.resolve_path(&s);
         
-        let final_path = if p.is_relative() {
-            self.defpath.clone() + &s
-        } else {
-            s.clone()
-        };
-        
-        let final_p = Path::new(&final_path);
-        println!("Checking folder path: {}", final_path);
-        
-        if final_p.exists() {
+        if final_path.exists() {
             let mut rs = String::new();
-            let files_and_stuff = WalkDir::new(final_p);
+            let files_and_stuff = WalkDir::new(&final_path);
             
             for file in files_and_stuff.into_iter().flatten(){
                     let fpath = file.path();
                     if fpath.is_file() && is_music_file(fpath.to_str().unwrap_or("")) {
-                        let file_path = fpath.to_str().unwrap_or("").to_owned();
+                        let file_path = fpath.to_string_lossy().into_owned();
                         self.queue.push(file_path.clone());
                         
                         if rs.is_empty() {
@@ -245,7 +246,7 @@ impl Handler{
 }
 
 #[cfg(test)]
-const TEST_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "\\musicTest\\");
+const TEST_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/musicTest");
 
 #[cfg(test)]
 mod tests{
@@ -263,11 +264,33 @@ mod tests{
         assert!(!is_music_file(""));
     }
     #[test]
+    fn relative_path_resolution_preserves_case() {
+        let test_root = std::env::temp_dir().join(format!(
+            "rustyheadphones-path-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&test_root).unwrap();
+        let song = test_root.join("MiXeD.MP3");
+        std::fs::write(&song, []).unwrap();
+
+        let mut handler = Handler::new(test_root.to_string_lossy().into_owned());
+        assert!(handler.queue_handle("MiXeD.MP3".to_owned()).is_ok());
+        assert!(handler.queue_handle("\"MiXeD.MP3\"".to_owned()).is_ok());
+        let expected_path = song.to_string_lossy().into_owned();
+        assert_eq!(handler.queue, vec![expected_path.clone(), expected_path]);
+
+        std::fs::remove_dir_all(test_root).unwrap();
+    }
+    #[test]
     fn handler_init(){
         let test_handler = Handler::new(String::from(TEST_DIR));
         assert!(test_handler.cur_song.is_none());
         assert!(test_handler.volume.is_none());
-        assert_eq!(test_handler.defpath, TEST_DIR);
+        assert_eq!(test_handler.defpath, PathBuf::from(TEST_DIR));
     }
 
     #[test]
@@ -308,7 +331,7 @@ mod tests{
     fn handle_queue_folder_empty(){
         let mut test_handler = Handler::new(String::from(TEST_DIR));
         //New is an empty folder
-        let result = test_handler.queue_folder(String::from("New\\"), false);
+        let result = test_handler.queue_folder(String::from("New"), false);
         assert!(result.is_err());
         assert_eq!(test_handler.queue.len(), 0);
     }
@@ -316,7 +339,7 @@ mod tests{
     fn handler_queue_folder_exists(){
         let mut test_handler = Handler::new(String::from(TEST_DIR));
         //Test Folder has three songs. All three should be queued.
-        let result = test_handler.queue_folder(String::from("TestFolder\\"), false);
+        let result = test_handler.queue_folder(String::from("TestFolder"), false);
         assert!(result.is_ok());
         assert_eq!(test_handler.queue.len(), 3);
     }
@@ -324,7 +347,7 @@ mod tests{
     fn handler_queue_folder_no_exists(){
         let mut test_handler = Handler::new(String::from(TEST_DIR));
         //NonExistentFolder does not exist.
-        let result = test_handler.queue_folder(String::from("NonExistentFolder\\"), false);
+        let result = test_handler.queue_folder(String::from("NonExistentFolder"), false);
         assert!(result.is_err());
         assert_eq!(test_handler.queue.len(), 0);
     }
@@ -340,7 +363,7 @@ mod tests{
     fn handler_queue_handle_folder(){
         let mut test_handler = Handler::new(String::from(TEST_DIR));
         //Test Folder has three songs. All three should be queued.
-        let result = test_handler.queue_handle(String::from("TestFolder\\"));
+        let result = test_handler.queue_handle(String::from("TestFolder"));
         assert!(result.is_ok());
         assert_eq!(test_handler.queue.len(), 3);
    }
@@ -362,7 +385,7 @@ mod tests{
    fn play_handle_folder(){
     let mut test_handler = Handler::new(String::from(TEST_DIR));
     let (sink, _ )= rodio::Sink::new_idle();
-    let res = test_handler.play_handle(&sink, Some(String::from("TestFolder\\")));
+    let res = test_handler.play_handle(&sink, Some(String::from("TestFolder")));
     //"\n" means that mutliple files were added to queue
     assert!(res.contains("\n"));
     assert_eq!(test_handler.queue.len(), 3);
@@ -442,7 +465,7 @@ mod tests{
    fn skip_no_loop(){
     let mut test_handler = Handler::new(String::from(TEST_DIR));
     let (sink, _ )= rodio::Sink::new_idle();
-    assert!(test_handler.queue_handle(String::from("TestFolder\\")).is_ok());
+    assert!(test_handler.queue_handle(String::from("TestFolder")).is_ok());
     test_handler.cur_song = test_handler.queue.get(0).cloned();
     assert!(test_handler.cur_song.is_some());
     assert_eq!(3, test_handler.queue.len());
