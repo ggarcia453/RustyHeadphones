@@ -29,9 +29,6 @@ impl std::fmt::Display for Loop{
     }
 }
 
-unsafe impl Send for Loop {
-    
-}
 
 #[derive(Debug)]
 pub struct Handler{
