@@ -196,6 +196,18 @@ impl Handler{
         }
     }
 
+    pub fn next_loop_queue_song(&mut self) -> Option<String> {
+        if let Some(song) = self.cur_song.take() {
+            self.stack.push(song);
+        }
+        self.replenish_queue_from_stack();
+        if self.queue.is_empty() {
+            None
+        } else {
+            Some(self.queue.remove(0))
+        }
+    }
+
     pub fn back_handle(&mut self, sink : &Sink)-> String{
         if !self.stack.is_empty(){
             let mut new_queue: Vec<String> = Vec::new();
@@ -459,6 +471,21 @@ mod tests{
 
     assert_eq!("Skipped", test_handler.skip_handle(&sink));
     assert!(test_handler.cur_song.is_none());
+   }
+
+   #[test]
+   fn loop_queue_replays_entire_stack_in_order(){
+    let mut test_handler = Handler::new(String::from(TEST_DIR));
+    test_handler.stack = vec![
+        "oldest".to_string(),
+        "middle".to_string(),
+    ];
+    test_handler.cur_song = Some("most_recent".to_string());
+
+    assert_eq!(test_handler.next_loop_queue_song(), Some("oldest".to_string()));
+    assert_eq!(test_handler.next_loop_queue_song(), Some("middle".to_string()));
+    assert_eq!(test_handler.next_loop_queue_song(), Some("most_recent".to_string()));
+    assert_eq!(test_handler.next_loop_queue_song(), None);
    }
 
    #[test]

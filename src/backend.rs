@@ -64,7 +64,9 @@ pub async fn player_thread(mut receiver: Receiver<AudioCommand>, sender: Sender<
             _ = sleep(Duration::from_secs(1)) => {
                 if let Ok(sink) = sink.lock() {
                     if sink.empty(){
-                        if handler.cur_song.is_some(){
+                        if handler.cur_song.is_some()
+                            && handler.islooping != operations::Loop::Queue
+                        {
                             handler.stack.push(handler.cur_song.as_ref().unwrap().clone());
                         }
                         match handler.islooping{
@@ -109,13 +111,7 @@ pub async fn player_thread(mut receiver: Receiver<AudioCommand>, sender: Sender<
                                 }
                             },
                             operations::Loop::Queue => {
-                                if handler.cur_song.is_some(){
-                                    let s = handler.cur_song.clone().unwrap();
-                                    handler.queue.push(s);
-                                }
-                                handler.replenish_queue_from_stack();
-                                if !handler.queue.is_empty(){
-                                    let nextsong = handler.queue.first().unwrap().to_owned();
+                                if let Some(nextsong) = handler.next_loop_queue_song(){
                                     match play_song(&nextsong, &sink){
                                         Ok(_) => {
                                             handler.cur_song = Some(nextsong);
@@ -125,7 +121,6 @@ pub async fn player_thread(mut receiver: Receiver<AudioCommand>, sender: Sender<
                                             sendprint(&sender,"Error playing song :/".to_string());
                                         }
                                     };
-                                    handler.queue.remove(0);
                                 }
                             },
                         }
